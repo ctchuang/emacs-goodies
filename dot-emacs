@@ -919,32 +919,57 @@
 ;;;;                     rename tmux window name with buffer name
 ;;;; ---------------------------------------------------------------------------
 
-(defun my-tmux-getenv (variable)
-  "Return VARIABLE from the environment of the selected frame's terminal."
-  (getenv variable (selected-frame)))
+(defun my-tmux-frame-environment (frame)
+  "Return the environment of the tty showing FRAME, or nil if unknown.
+Never fall back to the daemon's own `process-environment': when the
+daemon was started inside a tmux pane, its TMUX_PANE points at that
+pane, and using it would rename an unrelated tmux window."
+  (when (eq (framep frame) t)           ; tty frames only
+    (let ((terminal (frame-terminal frame)))
+      (or (catch 'found
+            ;; emacsclient frames carry the client's environment.  Frames
+            ;; made later on the same tty (C-x 5 2) may not, so borrow it
+            ;; from any frame on the same terminal.
+            (dolist (f (frame-list))
+              (when (eq (frame-terminal f) terminal)
+                (let ((env (frame-parameter f 'environment)))
+                  (when env (throw 'found env))))))
+          ;; Plain `emacs -nw': the initial terminal is our own tty.
+          (and (not (daemonp))
+               (frame-live-p terminal-frame)
+               (eq terminal (frame-terminal terminal-frame))
+               initial-environment)))))
 
-(defun inside-tmux-p ()
-  "Return non-nil if the selected frame is displayed inside a tmux pane."
-  (and (my-tmux-getenv "TMUX") (my-tmux-getenv "TMUX_PANE")))
+(defun my-tmux-getenv (variable &optional frame)
+  "Return VARIABLE from the environment of FRAME's terminal."
+  (let ((env (my-tmux-frame-environment (or frame (selected-frame)))))
+    (and env (getenv-internal variable env))))
+
+(defun inside-tmux-p (&optional frame)
+  "Return non-nil if FRAME is displayed inside a tmux pane."
+  (and (my-tmux-getenv "TMUX" frame) (my-tmux-getenv "TMUX_PANE" frame)))
 
 (defun my-truncate-string (string max-length)
   (if (<= (length string) max-length)
       string
     (concat (substring string 0 max-length) "..")))
 
-(defun update-tmux-title (&rest _)
-  "Update the tmux window showing the selected frame to its buffer's name."
-  (when (inside-tmux-p)
-    (let* ((buffer (window-buffer (selected-window)))
-           (name (file-name-nondirectory
-                  (or (buffer-file-name buffer) (buffer-name buffer))))
-           (title (concat "e:" (my-truncate-string name 15))))
-      (unless (equal title (frame-parameter nil 'my-tmux-title))
-        (set-frame-parameter nil 'my-tmux-title title)
-        (call-process "tmux" nil 0 nil
-                      "-S" (car (split-string (my-tmux-getenv "TMUX") ","))
-                      "rename-window" "-t" (my-tmux-getenv "TMUX_PANE")
-                      title)))))
+(defun update-tmux-title (&optional frame)
+  "Update the tmux window showing FRAME to its selected buffer's name.
+FRAME defaults to the selected frame.  `window-selection-change-functions'
+passes the frame whose selection changed, which need not be selected."
+  (let ((frame (if (framep frame) frame (selected-frame))))
+    (when (and (frame-live-p frame) (inside-tmux-p frame))
+      (let* ((buffer (window-buffer (frame-selected-window frame)))
+             (name (file-name-nondirectory
+                    (or (buffer-file-name buffer) (buffer-name buffer))))
+             (title (concat "e:" (my-truncate-string name 15))))
+        (unless (equal title (frame-parameter frame 'my-tmux-title))
+          (set-frame-parameter frame 'my-tmux-title title)
+          (call-process "tmux" nil 0 nil
+                        "-S" (car (split-string (my-tmux-getenv "TMUX" frame) ","))
+                        "rename-window" "-t" (my-tmux-getenv "TMUX_PANE" frame)
+                        title))))))
 
 (add-hook 'window-configuration-change-hook #'update-tmux-title)
 (add-hook 'window-selection-change-functions #'update-tmux-title)
