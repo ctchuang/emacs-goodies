@@ -959,7 +959,11 @@ pane, and using it would rename an unrelated tmux window."
 FRAME defaults to the selected frame.  `window-selection-change-functions'
 passes the frame whose selection changed, which need not be selected."
   (let ((frame (if (framep frame) frame (selected-frame))))
-    (when (and (frame-live-p frame) (inside-tmux-p frame))
+    ;; Skip while the minibuffer is selected (M-x, "Save file?" prompts):
+    ;; otherwise the window becomes "e: *Minibuf-1*", and if the frame is
+    ;; closed right after the prompt that name sticks.
+    (when (and (frame-live-p frame) (inside-tmux-p frame)
+               (not (window-minibuffer-p (frame-selected-window frame))))
       (let* ((buffer (window-buffer (frame-selected-window frame)))
              (name (file-name-nondirectory
                     (or (buffer-file-name buffer) (buffer-name buffer))))
@@ -971,8 +975,26 @@ passes the frame whose selection changed, which need not be selected."
                         "rename-window" "-t" (my-tmux-getenv "TMUX_PANE" frame)
                         title))))))
 
+(defun restore-tmux-title (&optional frame)
+  "Give FRAME's tmux window its automatic name back.
+`rename-window' turns off tmux's `automatic-rename'; without this, the
+window keeps the \"e:...\" name after emacs leaves it (e.g. after editing
+a prompt from another program's $EDITOR)."
+  (let ((frame (if (framep frame) frame (selected-frame))))
+    (when (and (frame-live-p frame)
+               (frame-parameter frame 'my-tmux-title)
+               (inside-tmux-p frame))
+      (set-frame-parameter frame 'my-tmux-title nil)
+      (call-process "tmux" nil 0 nil
+                    "-S" (car (split-string (my-tmux-getenv "TMUX" frame) ","))
+                    "set-window-option" "-t" (my-tmux-getenv "TMUX_PANE" frame)
+                    "automatic-rename" "on"))))
+
 (add-hook 'window-configuration-change-hook #'update-tmux-title)
 (add-hook 'window-selection-change-functions #'update-tmux-title)
+(add-hook 'delete-frame-functions #'restore-tmux-title)   ; emacsclient frames
+(add-hook 'kill-emacs-hook                                ; plain emacs -nw
+          (lambda () (unless (daemonp) (restore-tmux-title))))
 
 ;;;; ---------------------------------------------------------------------------
 ;;;;                     Platform-dependent settings
